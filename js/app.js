@@ -1,5 +1,5 @@
 import { getRouteQuestions, getProgress, calculateRecommendation } from "./engine.js";
-import { validateIdentity, createSession, saveSession, loadSession, clearSession, readUtm } from "./state.js";
+import { validateIdentity, createSession, saveSession, loadSession, clearSession, readUtm, bumpMetric } from "./state.js";
 import { SITE_CONFIG } from "./site-config.js";
 import { buildWhatsAppMessage, buildWhatsAppUrl, isPublishableNumber } from "./whatsapp.js";
 
@@ -43,6 +43,16 @@ function esc(value) {
 function hydrateIdentity() {
   const input = $("#name");
   if (input && session.identity?.name) input.value = session.identity.name;
+  const contact = $("#contact");
+  if (contact && session.identity?.contact) contact.value = session.identity.contact;
+}
+
+// Conta 1 diagnóstico concluído por sessão, só no navegador (localStorage).
+function countCompletedOnce() {
+  if (session.metricsCounted) return;
+  session.metricsCounted = true;
+  bumpMetric(localStorage, "completed");
+  saveSession(localStorage, session);
 }
 
 function renderQuestion(options = {}) {
@@ -72,7 +82,9 @@ function renderQuestion(options = {}) {
 function renderResult(options = {}) {
   const result = calculateRecommendation(session.route, session.answers);
   session.recommendation = result;
-  $("#result-title").textContent = `${session.identity.name}, encontramos o melhor caminho para você.`;
+  $("#result-title").textContent = session.identity?.name
+    ? `${session.identity.name}, encontramos o melhor caminho para você.`
+    : "Encontramos o melhor caminho para você.";
   $("#result-description").textContent = result.description;
   $("#result-product").textContent = result.title;
   const price = $("#result-price");
@@ -88,16 +100,16 @@ function renderResult(options = {}) {
   if (result.checkoutUrl) {
     primary.disabled = false;
     primary.textContent = result.cta;
-    primary.onclick = () => window.location.assign(result.checkoutUrl);
+    primary.onclick = () => { bumpMetric(localStorage, "kiwifyClicks"); window.location.assign(result.checkoutUrl); };
     if (canWhatsApp) {
       support.hidden = false;
       support.textContent = "Tirar uma dúvida no WhatsApp";
-      support.onclick = () => window.location.assign(whatsappUrl);
+      support.onclick = () => { bumpMetric(localStorage, "whatsappClicks"); window.location.assign(whatsappUrl); };
     }
   } else if (canWhatsApp) {
     primary.disabled = false;
     primary.textContent = "Receber uma análise pelo WhatsApp";
-    primary.onclick = () => window.location.assign(whatsappUrl);
+    primary.onclick = () => { bumpMetric(localStorage, "whatsappClicks"); window.location.assign(whatsappUrl); };
   } else {
     primary.disabled = true;
     primary.textContent = "WhatsApp da AUREON em configuração";
@@ -109,7 +121,7 @@ function restoreCurrentStep({ historyMode = null } = {}) {
   hydrateIdentity();
   if (session.step === "question-screen" && session.route) return renderQuestion({ historyMode });
   if (session.step === "identity-screen" && session.route) return show("identity-screen", { historyMode });
-  if (session.step === "result-screen" && session.route && session.identity?.name) return renderResult({ historyMode });
+  if (session.step === "result-screen" && session.route && session.recommendation) return renderResult({ historyMode });
   const safeStep = ["start-screen", "route-screen"].includes(session.step) ? session.step : "start-screen";
   show(safeStep, { historyMode });
 }
@@ -149,11 +161,26 @@ $("#answer-form").addEventListener("submit", (event) => {
 
 $("#identity-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const identity = { name: new FormData(event.currentTarget).get("name") };
+  const form = new FormData(event.currentTarget);
+  const identity = { name: form.get("name"), contact: form.get("contact") || "" };
   const validation = validateIdentity(identity);
   $("[data-error='name']").textContent = validation.errors.name || "";
+  $("[data-error='contact']").textContent = validation.errors.contact || "";
   if (!validation.valid) return $("#name").focus();
   session.identity = identity;
+  saveSession(localStorage, session);
+  countCompletedOnce();
+  renderResult();
+});
+
+$("[data-action='skip-identity']").addEventListener("click", () => {
+  // Pular não bloqueia o resultado: usa o que já foi digitado, se houver.
+  // Um contato inválido digitado é descartado em vez de ir para o WhatsApp.
+  const typedContact = $("#contact")?.value || "";
+  const contactOk = !validateIdentity({ name: "ok", contact: typedContact }).errors.contact;
+  session.identity = { name: $("#name")?.value || "", contact: contactOk ? typedContact : "" };
+  saveSession(localStorage, session);
+  countCompletedOnce();
   renderResult();
 });
 
